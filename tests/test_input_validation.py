@@ -5,13 +5,14 @@ import numpy as np
 from platon.TP_profile import Profile
 from platon.combined_retriever import CombinedRetriever
 from platon.constants import M_jup, R_jup, R_sun
+from platon.errors import AtmosphereError
 from platon.transit_depth_calculator import TransitDepthCalculator
 
 ARGS = (R_sun, M_jup, R_jup)
 
 
-def _profile(num_layers=100, max_P=1e8, T=1200.):
-    P = np.logspace(-4, np.log10(max_P), num_layers)
+def _profile(num_layers=100, min_P=1e-4, max_P=1e8, T=1200.):
+    P = np.logspace(np.log10(min_P), np.log10(max_P), num_layers)
     return Profile(P, np.full(num_layers, T))
 
 
@@ -50,6 +51,26 @@ class TestRetrieverInputs(unittest.TestCase):
         with self.assertWarnsRegex(UserWarning, "CH4"):
             self.calc.compute_depths(_profile(), *ARGS, logZ=None,
                                      CO_ratio=None, custom_abundances=abundances)
+
+    def test_out_of_grid_profile_and_spot_temperature(self):
+        with self.assertRaises(ValueError):
+            self.calc.compute_depths(_profile(min_P=1e-6), *ARGS)
+        with self.assertRaises(ValueError):
+            self.calc.compute_depths(_profile(max_P=1e9), *ARGS)
+        with self.assertRaises(AtmosphereError):
+            self.calc.compute_depths(_profile(), *ARGS, T_star=3000,
+                                     T_het=1500, het_cov_frac=0.1)
+        with self.assertRaises(AtmosphereError):
+            self.calc.compute_depths(_profile(), *ARGS, T_star=3000,
+                                     T_het2=1500, het2_cov_frac=0.1)
+        # In a retrieval, out-of-grid T_het returns -inf via AtmosphereError
+        depths = np.full(self.calc.atm.N_lambda, 0.01)
+        fit_info = CombinedRetriever.get_default_fit_info(
+            *ARGS, 1200, T_star=3000, T_het=2500, het_cov_frac=0.1)
+        fit_info.add_gaussian_fit_param("T_het", 500)
+        ln_like = CombinedRetriever()._ln_like(
+            [1500.0], self.calc, None, fit_info, depths, depths, None, None)
+        self.assertEqual(ln_like, -np.inf)
 
 
 if __name__ == '__main__':

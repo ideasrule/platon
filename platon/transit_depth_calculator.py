@@ -22,6 +22,12 @@ class TransitDepthCalculator:
             account.
         ref_pressure : float
             The planetary radius is defined as the radius at this pressure
+        include_opacities : list of str
+            Species whose line opacities are loaded.  Absorption by any other
+            species (e.g. C2H2, PH3, FeH, SiO, OH, Fe, Ca) is not accounted
+            for, even if it is abundant in equilibrium.
+        downsample : int
+            Use only every downsample-th wavelength of the opacity data.
         stellar_grid : str, optional
             "newera" for the NewEra grid (Hauschildt et al. 2025), included
             in PLATON's data files, or a file in the format

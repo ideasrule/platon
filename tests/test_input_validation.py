@@ -2,11 +2,17 @@ import unittest
 
 import numpy as np
 
+from platon.TP_profile import Profile
 from platon.combined_retriever import CombinedRetriever
 from platon.constants import M_jup, R_jup, R_sun
 from platon.transit_depth_calculator import TransitDepthCalculator
 
 ARGS = (R_sun, M_jup, R_jup)
+
+
+def _profile(num_layers=100, max_P=1e8, T=1200.):
+    P = np.logspace(-4, np.log10(max_P), num_layers)
+    return Profile(P, np.full(num_layers, T))
 
 
 class TestRetrieverInputs(unittest.TestCase):
@@ -34,6 +40,16 @@ class TestRetrieverInputs(unittest.TestCase):
                     [out_val], self.calc, None, fit_info,
                     depths, depths, None, None)
                 self.assertEqual(ln_like, -np.inf)
+
+    def test_unknown_include_opacities_rejected(self):
+        with self.assertRaises(ValueError):
+            TransitDepthCalculator(include_opacities=["H20"], downsample=200)
+
+    def test_warns_about_unloaded_opacities(self):
+        abundances = {"H2": np.ones(100), "CH4": np.full(100, 1e-3)}
+        with self.assertWarnsRegex(UserWarning, "CH4"):
+            self.calc.compute_depths(_profile(), *ARGS, logZ=None,
+                                     CO_ratio=None, custom_abundances=abundances)
 
 
 if __name__ == '__main__':

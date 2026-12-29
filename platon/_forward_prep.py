@@ -1,6 +1,7 @@
 """Host-side preparation of ForwardConfig/ForwardInputs, shared by the
 transit and eclipse depth calculators."""
 import math
+import warnings
 
 import numpy as np
 
@@ -90,6 +91,16 @@ def prepare_forward_inputs(atm, *, star_radius, planet_mass, planet_radius,
             custom_log_abund = atm.custom_abundances_to_log_master(
                 custom_abundances, T_profile, P_profile)
             active_species = list(custom_abundances.keys())
+            ignored = [s for s in active_species
+                       if s in atm.available_opacities
+                       and s not in atm.raw["opac_names"]
+                       and np.nanmax(custom_abundances[s]) > 1e-9]
+            if ignored:
+                warnings.warn(
+                    "The opacities of {} were not loaded, so their absorption "
+                    "is ignored; to include them, add them to "
+                    "include_opacities when constructing the "
+                    "calculator".format(ignored))
         elif gases is not None:
             abund_mode = "vmr"
             active_species = list(gases)

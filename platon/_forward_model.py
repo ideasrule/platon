@@ -548,6 +548,45 @@ def _get_dl(radii):
     return lengths[:-1] - lengths[1:]
 
 
+def _bottom_boundary(P_profile, radii, dr, floor_idx, bot_pressure):
+    """Locate the opaque lower boundary (cloud deck or surface) inside the
+    shell below the deepest visible level, which is at index floor_idx.
+    Returns (frac, r_bot, dr_bot): the fraction of that shell, in ln P, lying
+    above the boundary; the radius of the boundary; and its distance below
+    the deepest visible level.  Without a boundary, frac = dr_bot = 0."""
+    k = jnp.minimum(floor_idx, dr.shape[0] - 1)
+    frac = jnp.log(bot_pressure / P_profile[k]) / \
+        jnp.log(P_profile[k + 1] / P_profile[k])
+    frac = jnp.where(floor_idx < dr.shape[0], jnp.clip(frac, 0.0, 1.0), 0.0)
+    r_top = radii[floor_idx]
+    # 1/r is linear in ln P within a shell (see _hydrostatic)
+    d_inv_r = frac * dr[k] / (radii[k] * radii[k + 1])
+    r_bot = r_top / (1 + r_top * d_inv_r)
+    return frac, r_bot, r_top * r_bot * d_inv_r
+
+
+def _annulus_weights(P_profile, radii, dr, floor_idx, bot_pressure):
+    """Returns (r_floor, w), such that the area blocked by the planet, over
+    pi, is r_floor**2 + 2 * sum_j w[j] * absorption(radii[j + 1]).  w is the
+    trapezoid rule for the integral of absorption * r dr from r_floor, the
+    top of the cloud deck (or the bottom of the profile), to the top of the
+    atmosphere, where the absorption is 0."""
+    n_shells = dr.shape[0]
+    shells = jnp.arange(n_shells, dtype=jnp.int32)
+    visible_dr = jnp.where(shells < floor_idx, dr, 0.0)
+    w = 0.5 * radii[1:] * (visible_dr +
+                           jnp.append(visible_dr[1:], 0.0))
+    # Part of the shell containing the cloud top, where the absorption is
+    # interpolated linearly in radius
+    _, r_bot, dr_bot = _bottom_boundary(P_profile, radii, dr, floor_idx,
+                                        bot_pressure)
+    g = dr_bot / dr[jnp.minimum(floor_idx, n_shells - 1)]
+    w += jnp.where(shells == floor_idx - 1,
+                   0.5 * dr_bot * (radii[1:] + (1 - g) * r_bot), 0.0)
+    w += jnp.where(shells == floor_idx, 0.5 * dr_bot * g * r_bot, 0.0)
+    return r_bot, w
+
+
 def _transit_core(cfg, data, pin):
     inp = unpack_inputs(cfg, pin)
     sc = inp.scalars
@@ -568,8 +607,9 @@ def _transit_core(cfg, data, pin):
     tau_los = atm.coeff_perm @ dl_mid                          # (L, N-1)
     absorption_fraction = -jnp.expm1(-tau_los)
 
-    shell_w = inp.shell_mask * atm.radii[1:] * atm.dr
-    r_floor = atm.radii[inp.ints[IX_FLOOR]]
+    r_floor, shell_w = _annulus_weights(
+        inp.P_profile, atm.radii, atm.dr, inp.ints[IX_FLOOR],
+        sc[SC_CLOUDTOP])
     depths = (r_floor / Rs) ** 2 + \
         2.0 / Rs ** 2 * (absorption_fraction @ shell_w)
 
@@ -741,22 +781,21 @@ def _transit_depths_dual(cfg, data, pin):
 
     stellar, corr = _stellar_spectrum(cfg, data, sc)
 
-    def side_depths(tau_los, shell_mask, floor_idx):
+    def side_depths(tau_los, floor_idx, cloudtop):
         absorption_fraction = -jnp.expm1(-tau_los)
-        shell_w = shell_mask * radii[1:] * dr
-        r_floor = radii[floor_idx]
+        r_floor, shell_w = _annulus_weights(P_profile, radii, dr, floor_idx,
+                                            cloudtop)
         depths = (r_floor / Rs) ** 2 + \
             2.0 / Rs ** 2 * (absorption_fraction @ shell_w)
         if data.bin_idx is not None:
             return _bin_average(depths * corr, stellar, data)
         return depths * corr
 
-    binned_cloudy = side_depths(tau_cloudy, inp.shell_mask,
-                                inp.ints[IX_FLOOR])
+    binned_cloudy = side_depths(tau_cloudy, inp.ints[IX_FLOOR],
+                                sc[SC_CLOUDTOP])
     # The clear terminator sees the whole atmosphere: all shells visible,
     # floor at the bottom of the profile
-    binned_clear = side_depths(tau_clear, jnp.ones_like(inp.shell_mask),
-                               cfg.n_layers - 1)
+    binned_clear = side_depths(tau_clear, cfg.n_layers - 1, jnp.inf)
 
     flag = jnp.where(unbound, 1.0, 0.0)
     flag = lax.optimization_barrier(flag)

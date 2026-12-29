@@ -86,6 +86,8 @@ class Profile:
         instead."""
         P_profile = np.asarray(P_profile)
         T_profile = np.asarray(T_profile)
+        order = np.argsort(P_profile)   # np.interp needs increasing pressures
+        P_profile, T_profile = P_profile[order], T_profile[order]
         temperatures = np.interp(np.log10(_default_pressures()),
                                  np.log10(P_profile), T_profile)
         return cls._parameterized(temperatures, "arrays", {})

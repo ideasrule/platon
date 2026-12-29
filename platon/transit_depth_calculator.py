@@ -178,7 +178,9 @@ class TransitDepthCalculator:
             from, saying that the scale height of the particles is
             frac_scale_height times that of the gas.
         number_density: float, optional
-            The number density (in m^-3) of Mie scattering particles
+            The number density (in m^-3) of Mie scattering particles at
+            cloudtop_pressure (or at the bottom of the T/P profile, if there
+            is no cloud deck)
         part_size : float, optional
             The mean radius of Mie scattering particles.  The distribution is
             assumed to be log-normal, with a standard deviation of part_size_std

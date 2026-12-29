@@ -42,6 +42,23 @@ class TestTransitBoundaries(unittest.TestCase):
             self.assertTrue(np.all(steps > 0))
             self.assertLess(steps.max(), 1.5 * steps.min())
 
+    def test_mie_density_refers_to_cloud_top(self):
+        for P in (3e4, 1e5):
+            self.assertEqual(self.calc.atm.get_mie_ref_pressure(
+                np.logspace(-4, 8, 100), P), P)
+        # Crossing a decade of the opacity pressure grid (1e4 Pa) must not jump
+        kw = dict(ri=1.5 - 0.01j, number_density=1e9, frac_scale_height=0.5,
+                  part_size=1e-7)
+        d_below = self.calc.compute_depths(
+            profile(100), *ARGS, cloudtop_pressure=9.9e3, **kw)[1]
+        d_mid = self.calc.compute_depths(
+            profile(100), *ARGS, cloudtop_pressure=1.01e4, **kw)[1]
+        d_high = self.calc.compute_depths(
+            profile(100), *ARGS, cloudtop_pressure=3e4, **kw)[1]
+        self.assertTrue(np.all(d_below > d_mid))
+        self.assertTrue(np.all(d_mid > d_high))
+        np.testing.assert_allclose(d_below, d_mid, rtol=0, atol=5e-6)
+
 
 class TestEclipseBottom(unittest.TestCase):
     @classmethod

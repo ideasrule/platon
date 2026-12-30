@@ -550,14 +550,10 @@ class AtmosphereSolver:
         return n_above, shell_mask
 
     def get_mie_ref_pressure(self, P_profile, bot_pressure):
-        """First pressure-grid point at or below the deepest visible level
-        (matching the legacy grid-truncation behavior), used as the reference
-        for the Mie particle density profile."""
-        P_above = np.asarray(P_profile)[np.asarray(P_profile) < bot_pressure]
-        target = min(P_above.max(), bot_pressure)
-        idx = np.searchsorted(self.P_grid, target)
-        idx = min(idx, self.N_P - 1)
-        return float(self.P_grid[idx])
+        """Pressure at which the Mie particle density equals number_density:
+        the cloud-top pressure, or the bottom of the profile if there is no
+        cloud deck."""
+        return float(min(np.max(P_profile), bot_pressure))
 
     def custom_abundances_to_log_master(self, custom_abundances, T_profile,
                                         P_profile):

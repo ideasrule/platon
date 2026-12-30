@@ -548,6 +548,45 @@ def _get_dl(radii):
     return lengths[:-1] - lengths[1:]
 
 
+def _bottom_boundary(P_profile, radii, dr, floor_idx, bot_pressure):
+    """Locate the opaque lower boundary (cloud deck or surface) inside the
+    shell below the deepest visible level, which is at index floor_idx.
+    Returns (frac, r_bot, dr_bot): the fraction of that shell, in ln P, lying
+    above the boundary; the radius of the boundary; and its distance below
+    the deepest visible level.  Without a boundary, frac = dr_bot = 0."""
+    k = jnp.minimum(floor_idx, dr.shape[0] - 1)
+    frac = jnp.log(bot_pressure / P_profile[k]) / \
+        jnp.log(P_profile[k + 1] / P_profile[k])
+    frac = jnp.where(floor_idx < dr.shape[0], jnp.clip(frac, 0.0, 1.0), 0.0)
+    r_top = radii[floor_idx]
+    # 1/r is linear in ln P within a shell (see _hydrostatic)
+    d_inv_r = frac * dr[k] / (radii[k] * radii[k + 1])
+    r_bot = r_top / (1 + r_top * d_inv_r)
+    return frac, r_bot, r_top * r_bot * d_inv_r
+
+
+def _annulus_weights(P_profile, radii, dr, floor_idx, bot_pressure):
+    """Returns (r_floor, w), such that the area blocked by the planet, over
+    pi, is r_floor**2 + 2 * sum_j w[j] * absorption(radii[j + 1]).  w is the
+    trapezoid rule for the integral of absorption * r dr from r_floor, the
+    top of the cloud deck (or the bottom of the profile), to the top of the
+    atmosphere, where the absorption is 0."""
+    n_shells = dr.shape[0]
+    shells = jnp.arange(n_shells, dtype=jnp.int32)
+    visible_dr = jnp.where(shells < floor_idx, dr, 0.0)
+    w = 0.5 * radii[1:] * (visible_dr +
+                           jnp.append(visible_dr[1:], 0.0))
+    # Part of the shell containing the cloud top, where the absorption is
+    # interpolated linearly in radius
+    _, r_bot, dr_bot = _bottom_boundary(P_profile, radii, dr, floor_idx,
+                                        bot_pressure)
+    g = dr_bot / dr[jnp.minimum(floor_idx, n_shells - 1)]
+    w += jnp.where(shells == floor_idx - 1,
+                   0.5 * dr_bot * (radii[1:] + (1 - g) * r_bot), 0.0)
+    w += jnp.where(shells == floor_idx, 0.5 * dr_bot * g * r_bot, 0.0)
+    return r_bot, w
+
+
 def _transit_core(cfg, data, pin):
     inp = unpack_inputs(cfg, pin)
     sc = inp.scalars
@@ -568,8 +607,9 @@ def _transit_core(cfg, data, pin):
     tau_los = atm.coeff_perm @ dl_mid                          # (L, N-1)
     absorption_fraction = -jnp.expm1(-tau_los)
 
-    shell_w = inp.shell_mask * atm.radii[1:] * atm.dr
-    r_floor = atm.radii[inp.ints[IX_FLOOR]]
+    r_floor, shell_w = _annulus_weights(
+        inp.P_profile, atm.radii, atm.dr, inp.ints[IX_FLOOR],
+        sc[SC_CLOUDTOP])
     depths = (r_floor / Rs) ** 2 + \
         2.0 / Rs ** 2 * (absorption_fraction @ shell_w)
 
@@ -596,7 +636,15 @@ def _eclipse_core(cfg, data, pin):
     # by a single consumer, in their sorted column order
     intermediate_T = 0.5 * (inp.T_profile[:-1] + inp.T_profile[1:])
     N = cfg.n_layers
+    cloudtop = sc[SC_CLOUDTOP]
+    surface_P = sc[SC_SURFACE_P]
+    # The shell containing the cloud deck or surface is only partly visible
+    floor_idx = inp.ints[IX_FLOOR]
+    frac, _, dr_bot = _bottom_boundary(
+        inp.P_profile, atm.radii, atm.dr, floor_idx,
+        jnp.minimum(cloudtop, surface_P))
     dm = atm.dr * inp.shell_mask                                # (N-1,)
+    dm = jnp.where(jnp.arange(N - 1) == floor_idx, dr_bot, dm)
     zero = jnp.zeros(1, dtype=dm.dtype)
     dmn = jnp.concatenate([dm, zero])                           # dm[n]
     dmp = jnp.concatenate([zero, dm])                           # dm[n-1]
@@ -623,14 +671,14 @@ def _eclipse_core(cfg, data, pin):
     # converge in FP32; the limits are exactly 1 as tau->0 and 0 as tau->inf.)
     bottom_term = uniform_log_lookup(max_taus, data.bterm_x, data.bterm_y,
                                       left=1.0, right=0.0)
-    # the deepest included shell is the one above the floor node
-    planck_bot = jnp.take(planck, inp.ints[IX_FLOOR] - 1, axis=1)
-
-    cloudtop = sc[SC_CLOUDTOP]
-    surface_P = sc[SC_SURFACE_P]
-    w_cloud = jnp.isfinite(cloudtop) & (cloudtop < surface_P)
-    fluxes = fluxes + jnp.where(w_cloud, 1.0, 0.0) * \
-        math.pi * planck_bot * bottom_term
+    # Unless there is a surface, the atmosphere is bounded from below by the
+    # cloud deck, or by the (opaque) end of the profile
+    T_bot = inp.T_profile[floor_idx] + frac * (
+        inp.T_profile[jnp.minimum(floor_idx + 1, N - 1)] -
+        inp.T_profile[floor_idx])
+    w_surf = surface_P < cloudtop
+    fluxes = fluxes + jnp.where(w_surf, 0.0, 1.0) * \
+        math.pi * _planck(data.lambda_grid, T_bot) * bottom_term
 
     stellar, _ = _stellar_spectrum(cfg, data, sc)
 
@@ -648,15 +696,21 @@ def _eclipse_core(cfg, data, pin):
         emitted = (1 - inp.rh_binned) * math.pi * \
             _planck(data.lambda_grid, surface_temp)
         reflected = stellar / sc[SC_A_OVER_RS] ** 2 * inp.rh_binned
-        w_surf = surface_P < cloudtop
         fluxes = fluxes + jnp.where(w_surf, 1.0, 0.0) * \
             (emitted + reflected) * bottom_term
 
-    # Photosphere radius: shell where tau is closest to 1 (excluded shells
-    # are masked out); planet_radius where the atmosphere is transparent
-    abs_ln_tau = jnp.where(inp.shell_mask > 0, jnp.abs(jnp.log(taus)), jnp.inf)
-    photosphere_radii = atm.radii[jnp.argmin(abs_ln_tau, axis=1)]
-    photosphere_radii = jnp.where(max_taus < 1, Rp, photosphere_radii)
+    # Photosphere radius: level where tau is closest to 1 (excluded shells
+    # are masked out).  taus[:, j] is the optical depth down to the bottom of
+    # shell j.  Where the atmosphere is transparent, the photosphere is the
+    # cloud top, or planet_radius if there is no cloud deck
+    bottom_radii = atm.radii[:-1] - dm
+    abs_ln_tau = jnp.where(dm > 0, jnp.abs(jnp.log(taus)), jnp.inf)
+    photosphere_radii = bottom_radii[jnp.argmin(abs_ln_tau, axis=1)]
+    r_transparent = jnp.where(
+        jnp.isfinite(cloudtop) & (cloudtop < surface_P),
+        atm.radii[floor_idx] - dr_bot, Rp)
+    photosphere_radii = jnp.where(max_taus < 1, r_transparent,
+                                  photosphere_radii)
 
     depths = fluxes / stellar * (photosphere_radii / Rs) ** 2
 
@@ -741,22 +795,21 @@ def _transit_depths_dual(cfg, data, pin):
 
     stellar, corr = _stellar_spectrum(cfg, data, sc)
 
-    def side_depths(tau_los, shell_mask, floor_idx):
+    def side_depths(tau_los, floor_idx, cloudtop):
         absorption_fraction = -jnp.expm1(-tau_los)
-        shell_w = shell_mask * radii[1:] * dr
-        r_floor = radii[floor_idx]
+        r_floor, shell_w = _annulus_weights(P_profile, radii, dr, floor_idx,
+                                            cloudtop)
         depths = (r_floor / Rs) ** 2 + \
             2.0 / Rs ** 2 * (absorption_fraction @ shell_w)
         if data.bin_idx is not None:
             return _bin_average(depths * corr, stellar, data)
         return depths * corr
 
-    binned_cloudy = side_depths(tau_cloudy, inp.shell_mask,
-                                inp.ints[IX_FLOOR])
+    binned_cloudy = side_depths(tau_cloudy, inp.ints[IX_FLOOR],
+                                sc[SC_CLOUDTOP])
     # The clear terminator sees the whole atmosphere: all shells visible,
     # floor at the bottom of the profile
-    binned_clear = side_depths(tau_clear, jnp.ones_like(inp.shell_mask),
-                               cfg.n_layers - 1)
+    binned_clear = side_depths(tau_clear, cfg.n_layers - 1, jnp.inf)
 
     flag = jnp.where(unbound, 1.0, 0.0)
     flag = lax.optimization_barrier(flag)

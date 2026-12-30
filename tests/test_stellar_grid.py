@@ -6,6 +6,8 @@ from unittest.mock import patch
 import numpy as np
 
 from platon._atmosphere_solver import _load_stellar_grid
+from platon.TP_profile import Profile
+from platon.constants import M_jup, R_jup, R_sun
 from platon.transit_depth_calculator import TransitDepthCalculator
 
 
@@ -48,6 +50,29 @@ class TestStellarGrid(unittest.TestCase):
              self.assertRaisesRegex(IOError, "tried"):
             TransitDepthCalculator(include_opacities=[], downsample=200,
                                    stellar_grid="newera")
+
+    def test_transit_bins_are_photon_weighted(self):
+        calc = TransitDepthCalculator(include_opacities=["H2O"], downsample=200)
+        calc.change_wavelength_bins([[0.6e-6, 1.0e-6]])
+        profile = Profile.isothermal(1200)
+        for cloud_fraction in (1.0, 0.5):
+            with self.subTest(cloud_fraction=cloud_fraction):
+                _, depths, info = calc.compute_depths(
+                    profile, R_sun, M_jup, R_jup, T_star=5700,
+                    cloudtop_pressure=1e3, cloud_fraction=cloud_fraction,
+                    full_output=True)
+                expected = np.average(
+                    info["unbinned_depths"],
+                    weights=info["unbinned_stellar_spectrum"] *
+                    info["unbinned_wavelengths"])
+                self.assertAlmostEqual(depths[0], expected, delta=1e-8)
+                # Also verify the fast (depths-only) path, including the fused
+                # dual-terminator kernel for 0 < cloud_fraction < 1
+                _, fast_depths, _ = calc.compute_depths(
+                    profile, R_sun, M_jup, R_jup, T_star=5700,
+                    cloudtop_pressure=1e3, cloud_fraction=cloud_fraction,
+                    full_output=False)
+                self.assertAlmostEqual(fast_depths[0], expected, delta=1e-8)
 
 
 if __name__ == '__main__':

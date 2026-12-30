@@ -529,6 +529,12 @@ def _stellar_spectrum(cfg, data, sc, orig=False):
     return spectrum, correction_factors
 
 
+def _photon_weights(cfg, data, stellar):
+    """Bin-averaging weights: detectors count photons, so weight by the
+    stellar photon flux, or uniformly if no T_star was given."""
+    return stellar * data.lambda_grid if cfg.has_t_star else stellar
+
+
 def _bin_average(values, weights, data):
     """Weighted average of `values` within each wavelength bin, as a gather
     plus masked row sum (see _compute_bin_info)."""
@@ -575,7 +581,8 @@ def _transit_core(cfg, data, pin):
 
     stellar, corr = _stellar_spectrum(cfg, data, sc)
     if data.bin_idx is not None:
-        binned = _bin_average(depths * corr, stellar, data)
+        binned = _bin_average(depths * corr,
+                              _photon_weights(cfg, data, stellar), data)
     else:
         binned = depths * corr
 
@@ -661,8 +668,8 @@ def _eclipse_core(cfg, data, pin):
     depths = fluxes / stellar * (photosphere_radii / Rs) ** 2
 
     if data.bin_idx is not None:
-        photon_w = stellar * data.lambda_grid  # proportional to photon flux
-        binned = _bin_average(depths, photon_w, data)
+        binned = _bin_average(depths, _photon_weights(cfg, data, stellar),
+                              data)
     else:
         binned = depths
 
@@ -748,7 +755,8 @@ def _transit_depths_dual(cfg, data, pin):
         depths = (r_floor / Rs) ** 2 + \
             2.0 / Rs ** 2 * (absorption_fraction @ shell_w)
         if data.bin_idx is not None:
-            return _bin_average(depths * corr, stellar, data)
+            return _bin_average(depths * corr,
+                                _photon_weights(cfg, data, stellar), data)
         return depths * corr
 
     binned_cloudy = side_depths(tau_cloudy, inp.shell_mask,

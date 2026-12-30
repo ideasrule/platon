@@ -1,10 +1,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 from platon._atmosphere_solver import _load_stellar_grid
+from platon.transit_depth_calculator import TransitDepthCalculator
 
 
 class TestStellarGrid(unittest.TestCase):
@@ -39,6 +41,13 @@ class TestStellarGrid(unittest.TestCase):
         np.testing.assert_array_equal(hets["het_cov_frac"], [0.05, 0.05, 0.3, 0.3, 0.3])
         np.testing.assert_array_equal(hets["T_het2"], [5000, 5000, 4000, 4000, 4000])
         self.assertEqual(hets["T_het"], 3000)
+
+    def test_newera_is_downloaded_if_missing(self):
+        with patch("pathlib.Path.exists", return_value=False), \
+             patch("urllib.request.urlretrieve", side_effect=IOError("tried")), \
+             self.assertRaisesRegex(IOError, "tried"):
+            TransitDepthCalculator(include_opacities=[], downsample=200,
+                                   stellar_grid="newera")
 
 
 if __name__ == '__main__':

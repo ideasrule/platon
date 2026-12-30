@@ -51,6 +51,12 @@ class TestTPProfile(unittest.TestCase):
         with self.assertRaises(ValueError):
             Profile([1, 10], [500, 600, 700])
 
+    def test_from_arrays_order(self):
+        P, T = np.logspace(-4, 8, 30), np.linspace(800, 2000, 30)
+        np.testing.assert_array_equal(
+            Profile.from_arrays(P, T).temperatures,
+            Profile.from_arrays(P[::-1], T[::-1]).temperatures)
+
         
     def test_suffixed_params(self):
         params = {"T": 1000, "T_transit": 1500}

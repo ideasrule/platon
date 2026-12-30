@@ -1,12 +1,14 @@
 """Host-side preparation of ForwardConfig/ForwardInputs, shared by the
 transit and eclipse depth calculators."""
 import math
+import warnings
 
 import numpy as np
 
 from . import _forward_model as fm
 from ._forward_model import ForwardConfig, ForwardInputs
 from .constants import Teff_sun
+from .errors import AtmosphereError
 
 
 def _pack_scalars(**kwargs):
@@ -42,6 +44,12 @@ def prepare_forward_inputs(atm, *, star_radius, planet_mass, planet_radius,
     if not np.all(np.diff(P_profile) > 0):
         raise ValueError(
             "P_profile must be monotonically increasing in pressure")
+
+    if P_profile[0] < atm.P_grid[0] * (1 - 1e-6) or \
+       P_profile[-1] > atm.P_grid[-1] * (1 + 1e-6):
+        raise ValueError(
+            "P_profile must be within {} to {} Pa".format(
+                atm.P_grid[0], atm.P_grid[-1]))
 
     # Abundance mode
     vmrs_arr = None
@@ -90,6 +98,16 @@ def prepare_forward_inputs(atm, *, star_radius, planet_mass, planet_radius,
             custom_log_abund = atm.custom_abundances_to_log_master(
                 custom_abundances, T_profile, P_profile)
             active_species = list(custom_abundances.keys())
+            ignored = [s for s in active_species
+                       if s in atm.available_opacities
+                       and s not in atm.raw["opac_names"]
+                       and np.nanmax(custom_abundances[s]) > 1e-9]
+            if ignored:
+                warnings.warn(
+                    "The opacities of {} were not loaded, so their absorption "
+                    "is ignored; to include them, add them to "
+                    "include_opacities when constructing the "
+                    "calculator".format(ignored))
         elif gases is not None:
             abund_mode = "vmr"
             active_species = list(gases)
@@ -132,6 +150,13 @@ def prepare_forward_inputs(atm, *, star_radius, planet_mass, planet_radius,
     stellar_temps = atm.raw["stellar_temps"]
     stellar_in_grid = T_star is not None and not stellar_blackbody and \
         stellar_temps[0] <= np.float32(T_star) <= stellar_temps[-1]
+    if stellar_in_grid:
+        for T, frac in ((T_het, het_cov_frac), (T_het2, het2_cov_frac)):
+            if frac != 0 and not stellar_temps[0] <= T <= stellar_temps[-1]:
+                raise AtmosphereError(
+                    "Heterogeneity temperature {} K is outside the stellar "
+                    "grid ({} to {} K)".format(
+                        T, stellar_temps[0], stellar_temps[-1]))
 
     scalars = _pack_scalars(
         rs=star_radius, mp=planet_mass, rp=planet_radius,

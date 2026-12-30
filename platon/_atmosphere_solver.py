@@ -190,6 +190,13 @@ def get_species_names():
         basedir / "data/Absorption", basedir / "data/species_info", ())[1])
 
 
+def _get_available_opacities():
+    """Names of the species that can be used in include_opacities"""
+    basedir = Path(__file__).resolve().parent
+    return {name for name in get_species_names() if
+            (basedir / "data/Absorption/absorb_coeffs_{}.npy".format(name)).is_file()}
+
+
 def _load_raw(include_opacities, downsample):
     """Load all wavelength-dependent data at full resolution (CPU, float32)."""
     # sorted: the same opacity set in a different order must share one entry
@@ -318,6 +325,11 @@ class AtmosphereSolver:
                  stellar_grid=None, logg_star=4.5, feh_star=0.):
         get_data_if_needed()
 
+        self.available_opacities = _get_available_opacities()
+        unknown = set(include_opacities) - self.available_opacities
+        if unknown:
+            raise ValueError("No opacity data for {}; available: {}".format(
+                sorted(unknown), sorted(self.available_opacities)))
         self.raw = _load_raw(include_opacities, downsample)
         if stellar_grid == "newera":
             stellar_grid = Path(__file__).resolve().parent / "data/newera_jwst.npz"

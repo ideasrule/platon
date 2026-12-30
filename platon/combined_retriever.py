@@ -261,6 +261,24 @@ class CombinedRetriever:
         if params_dict["Rs"] <= 0 or params_dict["Mp"] <= 0:
             return -np.inf
 
+        # Priors with infinite range (e.g. Gaussian) can be outside the grids
+        cloudtop_Ps = (10.0**params_dict["sector1.log_cloudtop_P"],
+                       10.0**params_dict["sector2.log_cloudtop_P"]) \
+            if transit_terminator is not None \
+            else (10.0**params_dict["log_cloudtop_P"],)
+        try:
+            if transit_calc is not None:
+                for cloudtop_P in cloudtop_Ps:
+                    transit_calc.atm._validate_params(
+                        transit_calc.atm.max_temperature, logZ, CO_ratio,
+                        cloudtop_P)
+            if eclipse_calc is not None:
+                eclipse_calc.atm._validate_params(
+                    eclipse_calc.atm.max_temperature, logZ, CO_ratio,
+                    10.0**params_dict["log_cloudtop_P"])
+        except ValueError:
+            return -np.inf
+
         gases = None
         vmrs = None
         if params_dict["fit_vmr"] or params_dict["fit_clr"]:

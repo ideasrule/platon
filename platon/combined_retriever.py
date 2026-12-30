@@ -412,7 +412,8 @@ class CombinedRetriever:
         if eclipse_bins is not None:
             eclipse_calc = EclipseDepthCalculator(
                 include_condensation=include_condensation,
-                include_opacities=include_opacities)
+                include_opacities=include_opacities,
+                **fit_info._stellar_grid_options())
             eclipse_calc.change_wavelength_bins(eclipse_bins,
                                                 eclipse_throughputs)
 

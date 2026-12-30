@@ -14,7 +14,8 @@ from ._forward_prep import prepare_forward_inputs, atm_info_dict
 class EclipseDepthCalculator:
     def __init__(self, include_condensation=True,
                  include_opacities=DEFAULT_OPACITIES,
-                 downsample=1, surface_library="Paragas"):
+                 downsample=1, surface_library="Paragas",
+                 stellar_grid=None, logg_star=4.5, feh_star=0.):
         '''
         All physical parameters are in SI.
 
@@ -23,10 +24,15 @@ class EclipseDepthCalculator:
         include_condensation : bool
             Whether to use equilibrium abundances that take condensation into
             account.
+        stellar_grid, logg_star, feh_star : optional
+            Stellar spectra to use; see
+            :class:`~platon.transit_depth_calculator.TransitDepthCalculator`.
         '''
         self.atm = AtmosphereSolver(include_condensation,
                                     include_opacities=include_opacities,
-                                    downsample=downsample)
+                                    downsample=downsample,
+                                    stellar_grid=stellar_grid,
+                                    logg_star=logg_star, feh_star=feh_star)
         self.surface_library = surface_library
 
         if surface_library not in ["HES2012", "Paragas"]:

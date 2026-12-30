@@ -1,3 +1,4 @@
+import pickle
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,9 +6,12 @@ from unittest.mock import patch
 
 import numpy as np
 
+from platon import __path__ as platon_path
 from platon._atmosphere_solver import _load_stellar_grid
 from platon.TP_profile import Profile
+from platon.combined_retriever import CombinedRetriever
 from platon.constants import M_jup, R_jup, R_sun
+from platon.eclipse_depth_calculator import EclipseDepthCalculator
 from platon.transit_depth_calculator import TransitDepthCalculator
 
 
@@ -73,6 +77,50 @@ class TestStellarGrid(unittest.TestCase):
                     cloudtop_pressure=1e3, cloud_fraction=cloud_fraction,
                     full_output=False)
                 self.assertAlmostEqual(fast_depths[0], expected, delta=1e-8)
+
+    def test_eclipse_stellar_grid_and_retriever(self):
+        data_dir = Path(platon_path[0]) / "data"
+        with open(data_dir / "stellar_spectra.pkl", "rb") as f:
+            default = pickle.load(f, encoding="latin1")
+        # Double the stellar flux so eclipse depths must be halved
+        spectra = 2.0 * np.asarray(default["spectra"])[:, None, None, :] * \
+            np.ones((1, 2, 2, 1))
+        waves = np.load(data_dir / "low_res_lambdas.npy")
+        args = (R_sun, M_jup, R_jup)
+        profile = Profile.isothermal(1500)
+        bins = np.array([[1.0e-6, 1.5e-6], [1.5e-6, 2.0e-6]])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "grid.npz"
+            np.savez(path, temperatures=default["temperatures"], loggs=[4., 5.],
+                     fehs=[-1., 0.], wavelengths=waves, spectra=spectra)
+
+            base = EclipseDepthCalculator(include_opacities=[], downsample=200)
+            custom = EclipseDepthCalculator(
+                include_opacities=[], downsample=200,
+                stellar_grid=path, logg_star=4.3, feh_star=-0.2)
+            base.change_wavelength_bins(bins)
+            custom.change_wavelength_bins(bins)
+            _, d_base, _ = base.compute_depths(profile, *args, 3500)
+            _, d_custom, _ = custom.compute_depths(profile, *args, 3500)
+            np.testing.assert_allclose(d_custom, 0.5 * d_base, rtol=1e-5)
+
+            # CombinedRetriever must pass stellar_grid options to eclipse_calc
+            retriever = CombinedRetriever()
+            fit_base = CombinedRetriever.get_default_fit_info(
+                *args, 1500, T_star=3500)
+            fit_base.add_uniform_fit_param("T", 1000, 2000)
+            fit_custom = CombinedRetriever.get_default_fit_info(
+                *args, 1500, T_star=3500, stellar_grid=path,
+                logg_star=4.3, feh_star=-0.2)
+            fit_custom.add_uniform_fit_param("T", 1000, 2000)
+            measured = d_custom
+            errors = np.full_like(measured, 1e-5)
+            data_tuple = (None, None, None, bins, measured, errors)
+            ln_base = retriever._make_ln_like(
+                data_tuple, fit_base, True, [], None, None)([1500.])
+            ln_custom = retriever._make_ln_like(
+                data_tuple, fit_custom, True, [], None, None)([1500.])
+            self.assertGreater(ln_custom, ln_base + 1.0)
 
 
 if __name__ == '__main__':
